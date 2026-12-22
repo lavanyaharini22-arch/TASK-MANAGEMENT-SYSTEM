@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TaskFlow Dashboard</title>
+<style>
+:root{--bg:#f4f6fb;--card:#fff;--text:#0f172a;--muted:#64748b;--brand:#4f46e5;--border:#e5e7eb}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text)}
+.wrap{width:min(1000px,94%);margin:0 auto;padding:24px 0 50px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;gap:10px;flex-wrap:wrap}
+h1{font-size:1.6rem}h1 span{color:var(--brand)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;box-shadow:0 6px 20px rgba(15,23,42,.06);margin-bottom:16px}
+input,select,textarea,button{font:inherit;padding:10px 12px;border-radius:10px;border:1.5px solid var(--border);background:#fff;color:var(--text)}
+button{background:var(--brand);color:#fff;border:0;cursor:pointer;font-weight:600}
+button.ghost{background:#fff;color:var(--text);border:1.5px solid var(--border)}
+button.del{background:#ef4444;padding:6px 10px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1;min-width:140px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:16px}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;text-align:center}
+.stat b{display:block;font-size:1.7rem;color:var(--brand)}.stat small{color:var(--muted)}
+.task{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:14px;border:1px solid var(--border);border-radius:12px;margin-bottom:10px;flex-wrap:wrap}
+.task h3{font-size:1rem}.task p,.meta{color:var(--muted);font-size:.85rem}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.75rem;font-weight:600;margin-right:6px;background:#eef2ff;color:var(--brand)}
+.High{background:#fee2e2;color:#b91c1c}.Medium{background:#fef3c7;color:#b45309}.Low{background:#dcfce7;color:#15803d}
+.late{color:#dc2626;font-weight:600}.hide{display:none}.err{color:#dc2626;margin-top:8px;font-size:.9rem}
+.pager{display:flex;gap:10px;justify-content:center;align-items:center;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>✅ Task<span>Flow</span></h1><div id="who" class="hide"><span id="uname"></span> <button class="ghost" id="logout">Log out</button></div></header>
+
+  <section id="auth" class="card">
+    <h2 id="authTitle">Log in</h2><br>
+    <form id="authForm" class="row">
+      <input id="name" placeholder="Name" class="hide">
+      <input id="email" type="email" placeholder="Email" required>
+      <input id="password" type="password" placeholder="Password (min 6)" required>
+      <button>Continue</button>
+    </form>
+    <p class="err" id="authErr"></p>
+    <p class="meta"><a href="#" id="toggle">Need an account? Register</a> · <a href="/api-docs">API docs</a></p>
+  </section>
+
+  <section id="main" class="hide">
+    <div class="stats" id="stats"></div>
+    <form id="taskForm" class="card">
+      <div class="row">
+        <input id="title" placeholder="Task title" required style="flex:2">
+        <select id="priority"><option>Low</option><option selected>Medium</option><option>High</option></select>
+        <select id="category"><option>Personal</option><option>Work</option><option>Study</option><option>Health</option><option>Other</option></select>
+        <input id="dueDate" type="date">
+        <button>Add task</button>
+      </div>
+      <textarea id="description" placeholder="Description (optional)" rows="2" style="width:100%;margin-top:10px"></textarea>
+      <p class="err" id="taskErr"></p>
+    </form>
+    <div class="card">
+      <div class="row" id="filters">
+        <input id="search" placeholder="🔍 Search title">
+        <select id="fStatus"><option value="">All status</option><option>Pending</option><option>In Progress</option><option>Completed</option></select>
+        <select id="fPriority"><option value="">All priority</option><option>Low</option><option>Medium</option><option>High</option></select>
+        <select id="fCategory"><option value="">All categories</option><option>Personal</option><option>Work</option><option>Study</option><option>Health</option><option>Other</option></select>
+        <select id="fSort"><option value="latest">Newest</option><option value="oldest">Oldest</option><option value="due">Due soonest</option></select>
+        <select id="fOverdue"><option value="">All tasks</option><option value="true">Overdue only</option></select>
+      </div><br>
+      <div id="list"></div>
+      <div class="pager"><button class="ghost" id="prev">← Prev</button><span id="pageInfo"></span><button class="ghost" id="next">Next →</button></div>
+    </div>
+  </section>
+</div>
+<script>
+const $ = (id) => document.getElementById(id)
+let token = localStorage.getItem('tm_token'), mode = 'login', page = 1, pages = 1, timer
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 401 && token) logout()
+  if (!res.ok) throw new Error(data.message || 'Request failed')
+  return data
+}
+
+function show(loggedIn, name) {
+  $('auth').classList.toggle('hide', loggedIn)
+  $('main').classList.toggle('hide', !loggedIn)
+  $('who').classList.toggle('hide', !loggedIn)
+  if (name) $('uname').textContent = '👤 ' + name
+}
+function logout() { token = null; localStorage.removeItem('tm_token'); show(false) }
+$('logout').onclick = logout
+$('toggle').onclick = (e) => {
+  e.preventDefault()
+  mode = mode === 'login' ? 'register' : 'login'
+  $('name').classList.toggle('hide', mode === 'login')
+  $('authTitle').textContent = mode === 'login' ? 'Log in' : 'Create account'
+  $('toggle').textContent = mode === 'login' ? 'Need an account? Register' : 'Have an account? Log in'
+}
+$('authForm').onsubmit = async (e) => {
+  e.preventDefault(); $('authErr').textContent = ''
+  try {
+    const body = { email: $('email').value, password: $('password').value }
+    if (mode === 'register') body.name = $('name').value
+    const d = await api('/auth/' + mode, 'POST', body)
+    token = d.token; localStorage.setItem('tm_token', token)
+    show(true, d.user.name); refresh()
+  } catch (err) { $('authErr').textContent = err.message }
+}
+
+async function loadStats() {
+  const { data: s } = await api('/tasks/stats')
+  const items = [['Total', s.total], ['Pending', s.pending], ['In progress', s.inProgress], ['Completed', s.completed], ['Overdue', s.overdue], ['Done %', s.completionRate + '%']]
+  $('stats').innerHTML = items.map(([l, v]) => `<div class="stat"><b>${esc(v)}</b><small>${l}</small></div>`).join('')
+}
+async function loadTasks() {
+  const p = new URLSearchParams({ page, limit: 5, sort: $('fSort').value })
+  const map = { search: 'search', fStatus: 'status', fPriority: 'priority', fCategory: 'category', fOverdue: 'overdue' }
+  Object.entries(map).forEach(([id, key]) => { if ($(id).value.trim()) p.set(key, $(id).value.trim()) })
+  const d = await api('/tasks?' + p)
+  pages = d.pages
+  $('pageInfo').textContent = `Page ${d.page} of ${d.pages} (${d.total} tasks)`
+  $('prev').disabled = page <= 1; $('next').disabled = page >= pages
+  $('list').innerHTML = d.data.length ? d.data.map((t) => {
+    const late = t.dueDate && t.status !== 'Completed' && new Date(t.dueDate) < new Date()
+    return `<div class="task"><div><h3>${esc(t.title)}</h3>${t.description ? `<p>${esc(t.description)}</p>` : ''}
+      <div class="meta"><span class="tag ${t.priority}">${t.priority}</span><span class="tag">${t.category}</span>
+      ${t.dueDate ? `<span class="${late ? 'late' : ''}">Due ${new Date(t.dueDate).toLocaleDateString()}${late ? ' (overdue)' : ''}</span>` : ''}</div></div>
+      <div class="row" style="flex:0 0 auto"><select data-id="${t._id}" class="st">${['Pending', 'In Progress', 'Completed'].map((s) => `<option ${s === t.status ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <button class="del" data-del="${t._id}">Delete</button></div></div>`
+  }).join('') : '<p class="meta">No tasks found. Add your first task above 🎯</p>'
+}
+async function refresh() { try { await Promise.all([loadStats(), loadTasks()]) } catch (e) { $('taskErr').textContent = e.message } }
+
+$('taskForm').onsubmit = async (e) => {
+  e.preventDefault(); $('taskErr').textContent = ''
+  try {
+    const body = { title: $('title').value, priority: $('priority').value, category: $('category').value, description: $('description').value }
+    if ($('dueDate').value) body.dueDate = $('dueDate').value
+    await api('/tasks', 'POST', body)
+    e.target.reset(); page = 1; refresh()
+  } catch (err) { $('taskErr').textContent = err.message }
+}
+$('list').onchange = async (e) => {
+  if (e.target.classList.contains('st')) { await api('/tasks/' + e.target.dataset.id, 'PATCH', { status: e.target.value }); refresh() }
+}
+$('list').onclick = async (e) => {
+  const id = e.target.dataset.del
+  if (id && confirm('Delete this task?')) { await api('/tasks/' + id, 'DELETE'); refresh() }
+}
+$('filters').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; refresh() }, 300) }
+$('prev').onclick = () => { page--; refresh() }
+$('next').onclick = () => { page++; refresh() }
+
+if (token) api('/auth/me').then((d) => { show(true, d.user.name); refresh() }).catch(() => show(false))
+</script>
+</body>
+</html>
